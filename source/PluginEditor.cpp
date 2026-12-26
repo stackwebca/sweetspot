@@ -415,6 +415,29 @@ PluginEditor::PluginEditor (PluginProcessor& p)
     for (auto* b : { &lockBtn, &lockGroupBtn, &lockAllBtn })
         addAndMakeVisible (*b);
 
+    monitorContinuousBtn.onClick = [this]
+    {
+        processor.groupManager->setGroupSatellitesMode (processor.getGroupIndex(), GroupManager::SatContinuous);
+        syncControls();
+    };
+    monitorLockedBtn.onClick = [this]
+    {
+        processor.groupManager->setGroupSatellitesMode (processor.getGroupIndex(), GroupManager::SatLocked);
+        syncControls();
+    };
+    monitorContAllBtn.onClick = [this]
+    {
+        processor.groupManager->setAllSatellitesMode (GroupManager::SatContinuous);
+        syncControls();
+    };
+    monitorLockAllBtn.onClick = [this]
+    {
+        processor.groupManager->setAllSatellitesMode (GroupManager::SatLocked);
+        syncControls();
+    };
+    for (auto* b : { &monitorContinuousBtn, &monitorLockedBtn, &monitorContAllBtn, &monitorLockAllBtn })
+        addAndMakeVisible (*b);
+
     speedSlowBtn.onClick = [this] { processor.setGainSpeedMode (PluginProcessor::SpeedSlow); syncControls(); };
     speedMedBtn.onClick  = [this] { processor.setGainSpeedMode (PluginProcessor::SpeedMed);  syncControls(); };
     speedFastBtn.onClick = [this] { processor.setGainSpeedMode (PluginProcessor::SpeedFast); syncControls(); };
@@ -504,6 +527,11 @@ void PluginEditor::syncControls()
     styleBtn (lockBtn,      locked, kYellow);
     styleBtn (lockGroupBtn, locked, kYellow);
     styleBtn (lockAllBtn,   locked, kYellow);
+
+    styleBtn (monitorContinuousBtn, ! locked, kGreen);
+    styleBtn (monitorLockedBtn,     locked,   kYellow);
+    styleBtn (monitorContAllBtn,    false,    kPanelDark);
+    styleBtn (monitorLockAllBtn,    false,    kPanelDark);
 
     const bool listening = grp.isListening.load() || processor.isSingleChannelListening();
     styleBtn (analyzeBtn,      listening, kGreen);
@@ -653,7 +681,7 @@ void PluginEditor::paint (juce::Graphics& g)
     drawNumBox (integratedNumBounds, "INTEGRATED", cachedIntegratedDb);
     drawNumBox (longNumBounds,       "LONG",       cachedLongDb);
 
-    // Boxed HPF container (matches image_f9f7bc.png)
+    // Boxed HPF container
     if (! hpfBoxBounds.isEmpty())
     {
         g.setColour (kPanelDark);
@@ -692,6 +720,11 @@ void PluginEditor::resized()
     lockBtn.setVisible (! isMonitorView);
     lockGroupBtn.setVisible (! isMonitorView);
     lockAllBtn.setVisible (! isMonitorView);
+
+    monitorContinuousBtn.setVisible (isMonitorView);
+    monitorLockedBtn.setVisible (isMonitorView);
+    monitorContAllBtn.setVisible (isMonitorView);
+    monitorLockAllBtn.setVisible (isMonitorView);
 
     auto r = getLocalBounds().reduced (12);
     r.removeFromTop (56);
@@ -739,9 +772,28 @@ void PluginEditor::resized()
     longNumBounds       = numRow.reduced (4);
 
     r.removeFromTop (14);
-    hpfBoxBounds = r.withSizeKeepingCentre (juce::jmin (260, r.getWidth()), juce::jmin (228, r.getHeight()));
+    const int blockW = juce::jmin (300, r.getWidth());
+    const int monGridH = isMonitorView ? 78 : 0;
+    const int hpfH = juce::jmax (150, juce::jmin (228, r.getHeight() - monGridH - 12));
+
+    auto centerCol = r.withSizeKeepingCentre (blockW, juce::jmin (r.getHeight(), hpfH + monGridH + 12));
+    hpfBoxBounds = centerCol.removeFromTop (hpfH);
     auto hpfInner = hpfBoxBounds.reduced (10);
     autoHpfToggle.setBounds (hpfInner.removeFromTop (28).withSizeKeepingCentre (140, 28));
     hpfInner.removeFromTop (6);
     hpfCutoffKnob.setBounds (hpfInner.withSizeKeepingCentre (160, 152));
+
+    if (isMonitorView)
+    {
+        centerCol.removeFromTop (8);
+        auto gTop = centerCol.removeFromTop (34);
+        const int halfW = gTop.getWidth() / 2;
+        monitorContinuousBtn.setBounds (gTop.removeFromLeft (halfW).reduced (2));
+        monitorLockedBtn.setBounds     (gTop.reduced (2));
+
+        centerCol.removeFromTop (4);
+        auto gBot = centerCol.removeFromTop (34);
+        monitorContAllBtn.setBounds (gBot.removeFromLeft (halfW).reduced (2));
+        monitorLockAllBtn.setBounds (gBot.reduced (2));
+    }
 }
