@@ -2,7 +2,6 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "PluginProcessor.h"
-#include <array>
 #include <memory>
 
 class PluginEditor final : public juce::AudioProcessorEditor,
@@ -34,6 +33,7 @@ private:
     juce::TextButton analyzeBtn { "ANALYZE" };
     juce::TextButton analyzeGroupBtn { "ANALYZE GROUP" };
     juce::TextButton analyzeAllBtn { "ANALYZE ALL" };
+    juce::TextButton setTargetsBtn { "SET TARGETS" };
     juce::TextButton lockBtn { "LOCK" };
     juce::TextButton lockGroupBtn { "LOCK GROUP" };
     juce::TextButton lockAllBtn { "LOCK ALL" };
@@ -50,6 +50,7 @@ private:
     juce::Rectangle<int> integratedNumBounds;
     juce::Rectangle<int> longNumBounds;
     juce::Rectangle<int> meterBounds;
+    juce::Rectangle<int> hpfBoxBounds;
 
     using SliderAtt = juce::AudioProcessorValueTreeState::SliderAttachment;
     using ButtonAtt = juce::AudioProcessorValueTreeState::ButtonAttachment;
