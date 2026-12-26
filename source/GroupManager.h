@@ -1,24 +1,31 @@
 #pragma once
 
-#include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_core/juce_core.h>
 #include <array>
 #include <atomic>
 #include <memory>
 #include <mutex>
+#include <utility>
 #include <vector>
 
 class GroupManager
 {
 public:
-    static constexpr int noGroupIndex = 0;
-    static constexpr int maxGroups = 64;
     static constexpr int maxInstances = 128;
+    static constexpr int maxGroups = 33; // 0 = No Group + 32 custom groups
+    static constexpr int noGroupIndex = 0;
 
-    enum LufsWindowMode
+    enum ChainRole
+    {
+        RoleStandard = 0,
+        RoleMaster = 1,
+        RoleMonitor = 2
+    };
+
+    enum LufsMode
     {
         ShortTerm = 0,
         Integrated = 1,
-        MediumTerm = Integrated,
         LongTerm = 2
     };
 
@@ -28,11 +35,12 @@ public:
         SatLocked = 1
     };
 
-    enum ChainRole
+    struct PresetEntry
     {
-        RoleStandard = 0,
-        RoleMaster = 1,
-        RoleMonitor = 2
+        juce::String name;
+        float targetLUFS = -12.0f;
+        float gainDb = 0.0f;
+        bool isBuiltIn = false;
     };
 
     struct GroupEntry
@@ -40,24 +48,19 @@ public:
         int id = 0;
         juce::String name;
         bool reserved = false;
+
         std::atomic<float> targetLUFS { -12.0f };
         std::atomic<float> masterOutputLufs { -12.0f };
+        std::atomic<int> lufsMode { Integrated };
+        std::atomic<int> satelliteMode { SatContinuous };
+        std::atomic<bool> isListening { false };
+
         std::atomic<float> masterHpfHz { 30.0f };
         std::atomic<int> masterHpfSlope { 2 };
         std::atomic<int> masterHpfIntensity { 1 };
-        std::atomic<int> lufsMode { LongTerm };
-        std::atomic<bool> isListening { false };
-        std::atomic<int> satelliteMode { SatContinuous };
+
         std::atomic<int> masterInstanceId { -1 };
         std::atomic<int> monitorInstanceId { -1 };
-    };
-
-    struct PresetEntry
-    {
-        juce::String name;
-        float targetLUFS = -12.0f;
-        float gainDb = 0.0f;
-        bool isBuiltIn = false;
     };
 
     struct Registration
@@ -104,7 +107,16 @@ public:
     bool deletePreset (int index);
 
 private:
-    struct GlobalHpfRequest
+    static float clampSafeTargetDb (float db) noexcept;
+    int clampGroupUnlocked (int index) const noexcept;
+    void recomputeGroupRolesUnlocked (int groupIndex);
+    void seedDefaultGroupsUnlocked();
+    void seedDefaultPresetsUnlocked();
+    juce::File getPresetFile() const;
+    void loadPresetsFromDiskUnlocked();
+    void savePresetsToDiskUnlocked() const;
+
+    struct HpfRequest
     {
         uint64_t seq = 0;
         float hz = 30.0f;
@@ -114,24 +126,17 @@ private:
         bool respectLocks = true;
     };
 
-    int clampGroupUnlocked (int index) const noexcept;
-    void recomputeGroupRolesUnlocked (int groupIndex);
-    void seedDefaultGroupsUnlocked();
-    void seedDefaultPresetsUnlocked();
-    juce::File getPresetFile() const;
-    void loadPresetsFromDiskUnlocked();
-    void savePresetsToDiskUnlocked() const;
-    static float clampSafeTargetDb (float db) noexcept;
-
     mutable std::mutex mutex;
     std::vector<std::shared_ptr<GroupEntry>> groups;
-    std::vector<PresetEntry> presets;
     int nextGroupId = 1;
+
     std::array<int, maxInstances> instanceGroups {};
     std::array<int, maxInstances> instanceRoles {};
     std::array<bool, maxInstances> activeInstances {};
+    std::array<uint64_t, maxInstances> lastConsumedHpfSeq {};
 
     uint64_t hpfRequestSeq = 0;
-    GlobalHpfRequest latestHpfRequest;
-    std::array<uint64_t, maxInstances> lastConsumedHpfSeq {};
+    HpfRequest latestHpfRequest;
+
+    std::vector<PresetEntry> presets;
 };
