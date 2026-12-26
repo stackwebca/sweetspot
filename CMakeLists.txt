@@ -65,6 +65,20 @@ target_link_libraries(SweetSpot
         juce::juce_recommended_warning_flags
 )
 
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/libs/clap-juce-extensions/CMakeLists.txt")
+    add_subdirectory(libs/clap-juce-extensions)
+elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/clap-juce-extensions/CMakeLists.txt")
+    add_subdirectory(clap-juce-extensions)
+endif()
+
+if(COMMAND clap_juce_extensions_plugin)
+    clap_juce_extensions_plugin(
+        TARGET SweetSpot
+        CLAP_ID "org.sweetspotaudio.sweetspot"
+        CLAP_FEATURES audio-effect utility analyzer metering
+    )
+endif()
+
 if(MSVC)
     target_compile_options(SweetSpot PRIVATE /W4 /permissive-)
 endif()
