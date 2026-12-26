@@ -25,6 +25,13 @@ public:
         IntensityStrict = 2
     };
 
+    enum TargetUnitMode
+    {
+        UnitDb = 0,
+        UnitRms = 1,
+        UnitLufs = 2
+    };
+
     PluginProcessor();
     ~PluginProcessor() override;
 
@@ -55,6 +62,7 @@ public:
 
     void applyPendingGlobalAutoHpf();
     void applyLevelPlanePresetDelta (float newPlaneDb, const juce::String& presetName, float explicitGainDb, bool useExplicitGain);
+    void commitTargetsAndStopListening (bool groupOnly = false);
 
     void setGroupIndex (int index);
     int getGroupIndex() const noexcept { return groupIndex.load(); }
@@ -62,14 +70,26 @@ public:
     void setChainRole (int role);
     int getChainRole() const noexcept { return chainRole.load(); }
 
-    void setGainSpeedMode (int mode) noexcept { gainSpeedMode.store (juce::jlimit (0, 2, mode)); }
+    void setGainSpeedMode (int mode);
     int getGainSpeedMode() const noexcept { return gainSpeedMode.load(); }
 
-    void setHpfIntensity (int mode) noexcept { hpfIntensity.store (juce::jlimit (0, 2, mode)); }
+    void setHpfIntensity (int mode);
     int getHpfIntensity() const noexcept { return hpfIntensity.load(); }
+
+    void setTargetUnitMode (int mode) noexcept { targetUnitMode.store (juce::jlimit (0, 2, mode)); }
+    int getTargetUnitMode() const noexcept { return targetUnitMode.load(); }
 
     void setHpfLocked (bool locked) noexcept { hpfLocked.store (locked); }
     bool isHpfLocked() const noexcept { return hpfLocked.load(); }
+
+    void setMonitorLpfEnabled (bool enabled) noexcept { monitorLpfEnabled.store (enabled); }
+    bool isMonitorLpfEnabled() const noexcept { return monitorLpfEnabled.load(); }
+
+    void setMonitorLpfCutoffHz (float hz) noexcept { monitorLpfCutoffHz.store (juce::jlimit (500.0f, 20000.0f, hz)); }
+    float getMonitorLpfCutoffHz() const noexcept { return monitorLpfCutoffHz.load(); }
+
+    void setMonitorLpfSlope (int slope) noexcept { monitorLpfSlope.store (juce::jlimit (0, 3, slope)); }
+    int getMonitorLpfSlope() const noexcept { return monitorLpfSlope.load(); }
 
     void setSingleChannelListening (bool listening) noexcept { singleChannelListening.store (listening); }
     bool isSingleChannelListening() const noexcept { return singleChannelListening.load(); }
@@ -114,7 +134,11 @@ private:
     std::atomic<int> chainRole { GroupManager::RoleStandard };
     std::atomic<int> gainSpeedMode { SpeedMed };
     std::atomic<int> hpfIntensity { IntensityModerate };
+    std::atomic<int> targetUnitMode { UnitLufs };
     std::atomic<bool> hpfLocked { false };
+    std::atomic<bool> monitorLpfEnabled { false };
+    std::atomic<float> monitorLpfCutoffHz { 18000.0f };
+    std::atomic<int> monitorLpfSlope { 2 };
     std::atomic<bool> singleChannelListening { false };
     std::atomic<bool> editorVisible { false };
 
@@ -129,6 +153,8 @@ private:
     ShelfFilter kShelfL, kShelfR, kHighPassL, kHighPassR;
     SVF hpfL1, hpfL2, hpfL3, hpfL4;
     SVF hpfR1, hpfR2, hpfR3, hpfR4;
+    SVF lpfL1, lpfL2, lpfL3, lpfL4;
+    SVF lpfR1, lpfR2, lpfR3, lpfR4;
 
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> gainSmoothed;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> guardGainSmoothed;
