@@ -20,17 +20,6 @@ namespace
             return -12.0f;
         return fallbackDb;
     }
-
-    // Approximate low-end energy compensation so manual HPF sweeps do not collapse Monitor level
-    float hpfCompensationDb (float cutoffHz, int slopeIndex) noexcept
-    {
-        const float clampedHz = juce::jlimit (20.0f, 500.0f, cutoffHz);
-        if (clampedHz <= 30.0f)
-            return 0.0f;
-        const float octavesAbove30 = std::log2 (clampedHz / 30.0f);
-        const float slopeFactor = 0.35f + 0.15f * float (juce::jlimit (0, 3, slopeIndex));
-        return juce::jlimit (0.0f, 6.0f, octavesAbove30 * slopeFactor);
-    }
 }
 
 PluginProcessor::PluginProcessor()
@@ -140,11 +129,9 @@ void PluginProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     }
 
     gainSmoothed.reset (currentSampleRate, getSpeedTauSeconds());
-    guardGainSmoothed.reset (currentSampleRate, getSpeedTauSeconds());
 
     const float initGain = juce::Decibels::decibelsToGain (juce::jlimit (-24.0f, 12.0f, appliedGainDb.load()));
     gainSmoothed.setCurrentAndTargetValue (initGain);
-    guardGainSmoothed.setCurrentAndTargetValue (1.0f);
 
     const size_t ringLen = static_cast<size_t> (currentSampleRate * 10.0);
     rollingEnergyRing.assign (juce::jmax<size_t> (44100, ringLen), 0.0f);
@@ -267,7 +254,6 @@ void PluginProcessor::setGainSpeedMode (int mode)
     if (auto* p = apvts.getParameter ("gainSpeed"))
         p->setValueNotifyingHost (p->convertTo0to1 (float (clamped)));
     gainSmoothed.reset (currentSampleRate, getSpeedTauSeconds());
-    guardGainSmoothed.reset (currentSampleRate, getSpeedTauSeconds());
 }
 
 void PluginProcessor::setHpfIntensity (int mode)
@@ -343,7 +329,7 @@ void PluginProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
         resetHeldMeters();
     }
 
-    // Apply manual/auto HPF first so metering & gain tracking reflect the filtered signal
+    // Step 1: HPF (and independent Monitor LPF) always run BEFORE metering and gain matching
     juce::dsp::AudioBlock<float> leftBlock (buffer.getArrayOfWritePointers(), 1, static_cast<size_t> (numSamples));
     juce::dsp::AudioBlock<float> rightBlock (buffer.getArrayOfWritePointers() + 1, 1, static_cast<size_t> (numSamples));
     juce::dsp::ProcessContextReplacing<float> leftCtx (leftBlock);
@@ -364,7 +350,7 @@ void PluginProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
         if (lpfSlope >= 3) { lpfL4.process (leftCtx); lpfR4.process (rightCtx); }
     }
 
-    // K-weighting and rolling energy (lock-free, zero allocations)
+    // Step 2: K-weighting & rolling energy measurement on the filtered signal
     kWeightedBuffer.copyFrom (0, 0, buffer, 0, 0, numSamples);
     kWeightedBuffer.copyFrom (1, 0, buffer, 1, 0, numSamples);
     juce::dsp::AudioBlock<float> kwL (kWeightedBuffer.getArrayOfWritePointers(), 1, static_cast<size_t> (numSamples));
@@ -411,16 +397,15 @@ void PluginProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
         gatedSamples += static_cast<uint64_t> (numSamples);
     }
 
-    // Unified target-matching gain loop: Monitor matches Master targetLUFS directly (no double guard offset)
+    // Step 3: Always gain-match filtered signal to target (Monitor always tracks Master targetLUFS)
     const float targetLufs = grp.targetLUFS.load();
     const int satMode = settingsLocked ? GroupManager::SatLocked : grp.satelliteMode.load();
     const float tau = getSpeedTauSeconds();
     const float coeff = 1.0f - std::exp (-float (numSamples) / float (currentSampleRate * tau));
-    const float hpfCompDb = hpfCompensationDb (clampedHpfHz, hpfSlope);
 
     if ((isMonitor || (! settingsLocked && satMode == GroupManager::SatContinuous)) && samples3s > 0 && rollingSum3s > 1e-8)
     {
-        const float shortEst = dbFromLinear (float (std::sqrt (rollingSum3s / double (samples3s)))) - 0.691f + hpfCompDb;
+        const float shortEst = dbFromLinear (float (std::sqrt (rollingSum3s / double (samples3s)))) - 0.691f;
         if (shortEst > -65.0f)
         {
             const float errorDb = targetLufs - shortEst;
@@ -571,7 +556,6 @@ void PluginProcessor::setStateInformation (const void* data, int sizeInBytes)
 
             const float gainLinear = juce::Decibels::decibelsToGain (restoredGain);
             gainSmoothed.setCurrentAndTargetValue (gainLinear);
-            guardGainSmoothed.setCurrentAndTargetValue (1.0f);
 
             std::fill (rollingEnergyRing.begin(), rollingEnergyRing.end(), 0.0f);
             rollingWritePos = 0;
