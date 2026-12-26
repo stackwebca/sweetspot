@@ -4,11 +4,11 @@
 
 namespace
 {
-    using BoolParam  = juce::AudioParameterBool;
-    using FloatParam = juce::AudioParameterFloat;
+    using BoolParam   = juce::AudioParameterBool;
+    using FloatParam  = juce::AudioParameterFloat;
     using ChoiceParam = juce::AudioParameterChoice;
-    using RangeF     = juce::NormalisableRange<float>;
-    using IirCoeffsF = juce::dsp::IIR::Coefficients<float>;
+    using RangeF      = juce::NormalisableRange<float>;
+    using IirCoeffsF  = juce::dsp::IIR::Coefficients<float>;
 
     float parsePresetLufsFallback (const juce::String& presetName, float fallbackDb)
     {
@@ -121,6 +121,13 @@ void PluginProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
         f->setResonance (q);
     }
 
+    for (auto* f : { &lpfL1, &lpfL2, &lpfL3, &lpfL4, &lpfR1, &lpfR2, &lpfR3, &lpfR4 })
+    {
+        f->prepare (monoSpec);
+        f->setType (juce::dsp::StateVariableTPTFilterType::lowpass);
+        f->setResonance (0.7071f);
+    }
+
     gainSmoothed.reset (currentSampleRate, getSpeedTauSeconds());
     guardGainSmoothed.reset (currentSampleRate, getSpeedTauSeconds());
 
@@ -205,6 +212,28 @@ void PluginProcessor::applyLevelPlanePresetDelta (float newPlaneDb, const juce::
     hasCompletedAnalysis.store (false);
 }
 
+void PluginProcessor::commitTargetsAndStopListening (bool groupOnly)
+{
+    singleChannelListening.store (false);
+    if (groupOnly)
+        groupManager->setGroupListening (groupIndex.load(), false);
+    else
+        groupManager->stopAllListening();
+
+    auto& grp = groupManager->getGroup (groupIndex.load());
+    const float target = grp.targetLUFS.load();
+    const float curLufs = lufsDb.load();
+    if (curLufs > -65.0f)
+    {
+        const float neededDb = juce::jlimit (-24.0f, 12.0f, appliedGainDb.load() + (target - curLufs));
+        appliedGainDb.store (neededDb);
+        pendingGainDeltaDb.store (neededDb);
+        hasPendingGainDelta.store (true);
+    }
+    needsReanalysis.store (false);
+    hasCompletedAnalysis.store (true);
+}
+
 void PluginProcessor::setGroupIndex (int index)
 {
     groupManager->setInstanceGroup (registration.instanceId, index);
@@ -217,6 +246,24 @@ void PluginProcessor::setChainRole (int role)
     chainRole.store (clamped);
     groupManager->setInstanceRole (registration.instanceId, clamped);
     if (auto* p = apvts.getParameter ("chainRole"))
+        p->setValueNotifyingHost (p->convertTo0to1 (float (clamped)));
+}
+
+void PluginProcessor::setGainSpeedMode (int mode)
+{
+    const int clamped = juce::jlimit (int (SpeedSlow), int (SpeedFast), mode);
+    gainSpeedMode.store (clamped);
+    if (auto* p = apvts.getParameter ("gainSpeed"))
+        p->setValueNotifyingHost (p->convertTo0to1 (float (clamped)));
+    gainSmoothed.reset (currentSampleRate, getSpeedTauSeconds());
+    guardGainSmoothed.reset (currentSampleRate, getSpeedTauSeconds());
+}
+
+void PluginProcessor::setHpfIntensity (int mode)
+{
+    const int clamped = juce::jlimit (int (IntensityGentle), int (IntensityStrict), mode);
+    hpfIntensity.store (clamped);
+    if (auto* p = apvts.getParameter ("hpfIntensity"))
         p->setValueNotifyingHost (p->convertTo0to1 (float (clamped)));
 }
 
@@ -251,9 +298,9 @@ void PluginProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
         grp.masterHpfSlope.store (hpfSlope);
         grp.masterHpfIntensity.store (hpfIntensity.load());
     }
-    else if (isMonitor && ! hpfLocked.load())
+    else if (isMonitor && ! hpfLocked.load() && std::abs (hpfHz - 30.0f) < 0.05f)
     {
-        hpfHz = grp.masterHpfHz.load();
+        // Monitor respects its own adjusted cutoff once moved; only mirrors master before custom adjustment
         hpfSlope = grp.masterHpfSlope.load();
     }
 
@@ -262,6 +309,15 @@ void PluginProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
     {
         f->setCutoffFrequency (hpfOn ? hpfHz : 20.0f);
         f->setResonance (q);
+    }
+
+    const bool lpfOn = isMonitor && monitorLpfEnabled.load();
+    const float lpfHz = monitorLpfCutoffHz.load();
+    const int lpfSlope = monitorLpfSlope.load();
+    for (auto* f : { &lpfL1, &lpfL2, &lpfL3, &lpfL4, &lpfR1, &lpfR2, &lpfR3, &lpfR4 })
+    {
+        f->setCutoffFrequency (lpfHz);
+        f->setResonance (0.7071f);
     }
 
     const bool listening = ! settingsLocked && (grp.isListening.load() || singleChannelListening.load());
@@ -322,19 +378,28 @@ void PluginProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
         gatedSamples += static_cast<uint64_t> (numSamples);
     }
 
-    // Apply HPF
+    // Apply HPF and independent Monitor LPF
+    juce::dsp::AudioBlock<float> leftBlock (buffer.getArrayOfWritePointers(), 1, static_cast<size_t> (numSamples));
+    juce::dsp::AudioBlock<float> rightBlock (buffer.getArrayOfWritePointers() + 1, 1, static_cast<size_t> (numSamples));
+    juce::dsp::ProcessContextReplacing<float> leftCtx (leftBlock);
+    juce::dsp::ProcessContextReplacing<float> rightCtx (rightBlock);
+
     if (hpfOn)
     {
-        juce::dsp::AudioBlock<float> leftBlock (buffer.getArrayOfWritePointers(), 1, static_cast<size_t> (numSamples));
-        juce::dsp::AudioBlock<float> rightBlock (buffer.getArrayOfWritePointers() + 1, 1, static_cast<size_t> (numSamples));
-        juce::dsp::ProcessContextReplacing<float> leftCtx (leftBlock);
-        juce::dsp::ProcessContextReplacing<float> rightCtx (rightBlock);
-
         hpfL1.process (leftCtx);
         hpfR1.process (rightCtx);
         if (hpfSlope >= 1) { hpfL2.process (leftCtx); hpfR2.process (rightCtx); }
         if (hpfSlope >= 2) { hpfL3.process (leftCtx); hpfR3.process (rightCtx); }
         if (hpfSlope >= 3) { hpfL4.process (leftCtx); hpfR4.process (rightCtx); }
+    }
+
+    if (lpfOn)
+    {
+        lpfL1.process (leftCtx);
+        lpfR1.process (rightCtx);
+        if (lpfSlope >= 1) { lpfL2.process (leftCtx); lpfR2.process (rightCtx); }
+        if (lpfSlope >= 2) { lpfL3.process (leftCtx); lpfR3.process (rightCtx); }
+        if (lpfSlope >= 3) { lpfL4.process (leftCtx); lpfR4.process (rightCtx); }
     }
 
     // Auto-gain speed smoothing in Continuous / Locked modes
@@ -474,7 +539,11 @@ void PluginProcessor::getStateInformation (juce::MemoryBlock& destData)
         xml->setAttribute ("chainRole", chainRole.load());
         xml->setAttribute ("gainSpeedMode", gainSpeedMode.load());
         xml->setAttribute ("hpfIntensity", hpfIntensity.load());
+        xml->setAttribute ("targetUnitMode", targetUnitMode.load());
         xml->setAttribute ("hpfLocked", hpfLocked.load() ? 1 : 0);
+        xml->setAttribute ("monitorLpfEnabled", monitorLpfEnabled.load() ? 1 : 0);
+        xml->setAttribute ("monitorLpfCutoffHz", (double) monitorLpfCutoffHz.load());
+        xml->setAttribute ("monitorLpfSlope", monitorLpfSlope.load());
         xml->setAttribute ("selectedPresetName", getSelectedPresetName());
         xml->setAttribute ("targetLUFS", (double) grp.targetLUFS.load());
         xml->setAttribute ("appliedGainDb", (double) appliedGainDb.load());
@@ -498,7 +567,11 @@ void PluginProcessor::setStateInformation (const void* data, int sizeInBytes)
 
             gainSpeedMode.store (juce::jlimit (0, 2, xml->getIntAttribute ("gainSpeedMode", SpeedMed)));
             hpfIntensity.store (juce::jlimit (0, 2, xml->getIntAttribute ("hpfIntensity", IntensityModerate)));
+            targetUnitMode.store (juce::jlimit (0, 2, xml->getIntAttribute ("targetUnitMode", UnitLufs)));
             hpfLocked.store (xml->getBoolAttribute ("hpfLocked", false));
+            monitorLpfEnabled.store (xml->getBoolAttribute ("monitorLpfEnabled", false));
+            monitorLpfCutoffHz.store (juce::jlimit (500.0f, 20000.0f, (float) xml->getDoubleAttribute ("monitorLpfCutoffHz", 18000.0)));
+            monitorLpfSlope.store (juce::jlimit (0, 3, xml->getIntAttribute ("monitorLpfSlope", 2)));
 
             const juce::String restoredPreset = xml->getStringAttribute ("selectedPresetName", "Init Safe -12db");
             setSelectedPresetName (restoredPreset);
@@ -506,15 +579,7 @@ void PluginProcessor::setStateInformation (const void* data, int sizeInBytes)
             auto& grp = groupManager->getGroup (groupIndex.load());
             const float savedTarget = (float) xml->getDoubleAttribute (
                 "targetLUFS", parsePresetLufsFallback (restoredPreset, -12.0f));
-
-            if (chainRole.load() == GroupManager::RoleMonitor)
-            {
-                grp.targetLUFS.store (juce::jlimit (-60.0f, 0.0f, grp.masterOutputLufs.load()));
-            }
-            else
-            {
-                grp.targetLUFS.store (juce::jlimit (-60.0f, 0.0f, savedTarget));
-            }
+            grp.targetLUFS.store (juce::jlimit (-60.0f, 0.0f, savedTarget));
 
             const float restoredGain = juce::jlimit (-24.0f, 12.0f, (float) xml->getDoubleAttribute ("appliedGainDb", 0.0));
             appliedGainDb.store (restoredGain);
