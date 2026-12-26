@@ -16,10 +16,6 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Configure CMake (Release)
-        uses: lukasmccMutable/cmake-action@v1
-        continue-on-error: true
-
       - name: CMake Configure
         shell: pwsh
         run: |
