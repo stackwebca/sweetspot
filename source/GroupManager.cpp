@@ -71,10 +71,15 @@ void GroupManager::seedDefaultGroupsUnlocked()
 void GroupManager::seedDefaultPresetsUnlocked()
 {
     presets = {
-        { "Init Safe -12db",     -12.0f,  0.0f, true },
-        { "Broadcast (-23 LUFS)", -23.0f,  0.0f, true },
-        { "Streaming (-14 LUFS)", -14.0f,  0.0f, true },
-        { "Club Bus (-9 LUFS)",    -9.0f,  0.0f, true }
+        { "Init Safe -12db",            -12.0f,  0.0f, true },
+        { "Lead / Solo (-22 LUFS)",     -22.0f,  0.0f, true },
+        { "Primary (-25 LUFS)",         -25.0f,  0.0f, true },
+        { "Doubled Tracks (-28 LUFS)",  -28.0f,  0.0f, true },
+        { "Secondary #1 (-30 LUFS)",    -30.0f,  0.0f, true },
+        { "Secondary #2 (-35 LUFS)",    -35.0f,  0.0f, true },
+        { "Transparent #1 (-40 LUFS)",  -40.0f,  0.0f, true },
+        { "Transparent #2 (-45 LUFS)",  -45.0f,  0.0f, true },
+        { "Neutral (-50 LUFS)",         -50.0f,  0.0f, true }
     };
 }
 
