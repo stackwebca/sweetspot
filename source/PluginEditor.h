@@ -46,6 +46,11 @@ private:
     juce::ToggleButton autoHpfToggle { "AUTO HPF" };
     juce::Slider hpfCutoffKnob;
 
+    juce::TextButton monitorContinuousBtn { "CONTINUOUS" };
+    juce::TextButton monitorLockedBtn     { "LOCKED" };
+    juce::TextButton monitorContAllBtn    { "CONT. ALL" };
+    juce::TextButton monitorLockAllBtn    { "LOCK ALL" };
+
     juce::Rectangle<int> shortNumBounds;
     juce::Rectangle<int> integratedNumBounds;
     juce::Rectangle<int> longNumBounds;
