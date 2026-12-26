@@ -20,17 +20,6 @@ namespace
             return -12.0f;
         return fallbackDb;
     }
-
-    // Approximate low-end energy compensation so manual HPF sweeps do not collapse Monitor level
-    float hpfCompensationDb (float cutoffHz, int slopeIndex) noexcept
-    {
-        const float clampedHz = juce::jlimit (20.0f, 500.0f, cutoffHz);
-        if (clampedHz <= 30.0f)
-            return 0.0f;
-        const float octavesAbove30 = std::log2 (clampedHz / 30.0f);
-        const float slopeFactor = 0.35f + 0.15f * float (juce::jlimit (0, 3, slopeIndex));
-        return juce::jlimit (0.0f, 6.0f, octavesAbove30 * slopeFactor);
-    }
 }
 
 PluginProcessor::PluginProcessor()
@@ -316,10 +305,9 @@ void PluginProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
     }
 
     const float q = getIntensityQ();
-    const float clampedHpfHz = juce::jlimit (20.0f, 500.0f, hpfHz);
     for (auto* f : { &hpfL1, &hpfL2, &hpfL3, &hpfL4, &hpfR1, &hpfR2, &hpfR3, &hpfR4 })
     {
-        f->setCutoffFrequency (clampedHpfHz);
+        f->setCutoffFrequency (juce::jlimit (20.0f, 500.0f, hpfHz));
         f->setResonance (q);
     }
 
@@ -341,27 +329,6 @@ void PluginProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
         gatedSamples = 0;
         lowestStableF0 = 0.0f;
         resetHeldMeters();
-    }
-
-    // Apply manual/auto HPF first so metering & gain tracking reflect the filtered signal
-    juce::dsp::AudioBlock<float> leftBlock (buffer.getArrayOfWritePointers(), 1, static_cast<size_t> (numSamples));
-    juce::dsp::AudioBlock<float> rightBlock (buffer.getArrayOfWritePointers() + 1, 1, static_cast<size_t> (numSamples));
-    juce::dsp::ProcessContextReplacing<float> leftCtx (leftBlock);
-    juce::dsp::ProcessContextReplacing<float> rightCtx (rightBlock);
-
-    hpfL1.process (leftCtx);
-    hpfR1.process (rightCtx);
-    if (hpfSlope >= 1) { hpfL2.process (leftCtx); hpfR2.process (rightCtx); }
-    if (hpfSlope >= 2) { hpfL3.process (leftCtx); hpfR3.process (rightCtx); }
-    if (hpfSlope >= 3) { hpfL4.process (leftCtx); hpfR4.process (rightCtx); }
-
-    if (lpfOn)
-    {
-        lpfL1.process (leftCtx);
-        lpfR1.process (rightCtx);
-        if (lpfSlope >= 1) { lpfL2.process (leftCtx); lpfR2.process (rightCtx); }
-        if (lpfSlope >= 2) { lpfL3.process (leftCtx); lpfR3.process (rightCtx); }
-        if (lpfSlope >= 3) { lpfL4.process (leftCtx); lpfR4.process (rightCtx); }
     }
 
     // K-weighting and rolling energy (lock-free, zero allocations)
@@ -411,35 +378,82 @@ void PluginProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
         gatedSamples += static_cast<uint64_t> (numSamples);
     }
 
-    // Unified target-matching gain loop: Monitor matches Master targetLUFS directly (no double guard offset)
+    // Apply HPF (always active manually; AUTO HPF only controls automatic tracking) and independent Monitor LPF
+    juce::dsp::AudioBlock<float> leftBlock (buffer.getArrayOfWritePointers(), 1, static_cast<size_t> (numSamples));
+    juce::dsp::AudioBlock<float> rightBlock (buffer.getArrayOfWritePointers() + 1, 1, static_cast<size_t> (numSamples));
+    juce::dsp::ProcessContextReplacing<float> leftCtx (leftBlock);
+    juce::dsp::ProcessContextReplacing<float> rightCtx (rightBlock);
+
+    hpfL1.process (leftCtx);
+    hpfR1.process (rightCtx);
+    if (hpfSlope >= 1) { hpfL2.process (leftCtx); hpfR2.process (rightCtx); }
+    if (hpfSlope >= 2) { hpfL3.process (leftCtx); hpfR3.process (rightCtx); }
+    if (hpfSlope >= 3) { hpfL4.process (leftCtx); hpfR4.process (rightCtx); }
+
+    if (lpfOn)
+    {
+        lpfL1.process (leftCtx);
+        lpfR1.process (rightCtx);
+        if (lpfSlope >= 1) { lpfL2.process (leftCtx); lpfR2.process (rightCtx); }
+        if (lpfSlope >= 2) { lpfL3.process (leftCtx); lpfR3.process (rightCtx); }
+        if (lpfSlope >= 3) { lpfL4.process (leftCtx); lpfR4.process (rightCtx); }
+    }
+
+    // Auto-gain speed smoothing: Monitor always tracks Master targetLUFS even when LOCKED is toggled
     const float targetLufs = grp.targetLUFS.load();
     const int satMode = settingsLocked ? GroupManager::SatLocked : grp.satelliteMode.load();
     const float tau = getSpeedTauSeconds();
     const float coeff = 1.0f - std::exp (-float (numSamples) / float (currentSampleRate * tau));
-    const float hpfCompDb = hpfCompensationDb (clampedHpfHz, hpfSlope);
 
     if ((isMonitor || (! settingsLocked && satMode == GroupManager::SatContinuous)) && samples3s > 0 && rollingSum3s > 1e-8)
     {
-        const float shortEst = dbFromLinear (float (std::sqrt (rollingSum3s / double (samples3s)))) - 0.691f + hpfCompDb;
+        const float shortEst = dbFromLinear (float (std::sqrt (rollingSum3s / double (samples3s)))) - 0.691f;
         if (shortEst > -65.0f)
         {
-            const float errorDb = targetLufs - shortEst;
+            const float neededDb = juce::jlimit (-24.0f, 12.0f, targetLufs - shortEst);
             const float curDb = appliedGainDb.load();
-            const float nextDb = juce::jlimit (-24.0f, 12.0f, curDb + coeff * errorDb);
+            const float nextDb = curDb + coeff * (neededDb - curDb);
             appliedGainDb.store (nextDb);
             gainSmoothed.setTargetValue (juce::Decibels::decibelsToGain (nextDb));
         }
     }
 
-    const float ceilingLinear = juce::Decibels::decibelsToGain (-0.1f);
-    double outSq = 0.0;
-    float maxPeak = 0.0f;
-
     for (int i = 0; i < numSamples; ++i)
     {
         const float g = gainSmoothed.getNextValue();
-        float l = juce::jlimit (-ceilingLinear, ceilingLinear, buffer.getSample (0, i) * g);
-        float r = juce::jlimit (-ceilingLinear, ceilingLinear, buffer.getSample (1, i) * g);
+        buffer.setSample (0, i, buffer.getSample (0, i) * g);
+        buffer.setSample (1, i, buffer.getSample (1, i) * g);
+    }
+
+    // Output metering & monitor ceiling guard
+    double outSq = 0.0;
+    float maxPeak = 0.0f;
+    for (int i = 0; i < numSamples; ++i)
+    {
+        const float l = buffer.getSample (0, i);
+        const float r = buffer.getSample (1, i);
+        outSq += 0.5 * (double (l) * double (l) + double (r) * double (r));
+        maxPeak = juce::jmax (maxPeak, std::max (std::abs (l), std::abs (r)));
+    }
+
+    const float outRms = float (std::sqrt (outSq / double (numSamples)));
+    const float curRmsDb = dbFromLinear (outRms);
+    const float curPeakDb = dbFromLinear (maxPeak);
+    const float curLufsDb = curRmsDb - 0.691f;
+
+    float guardTargetLinear = 1.0f;
+    if (curLufsDb > targetLufs && curLufsDb > -60.0f)
+        guardTargetLinear = juce::Decibels::decibelsToGain (juce::jlimit (-24.0f, 0.0f, targetLufs - curLufsDb));
+    guardGainSmoothed.setTargetValue (guardTargetLinear);
+
+    const float ceilingLinear = juce::Decibels::decibelsToGain (-0.1f);
+    outSq = 0.0;
+    maxPeak = 0.0f;
+    for (int i = 0; i < numSamples; ++i)
+    {
+        const float gg = guardGainSmoothed.getNextValue();
+        float l = juce::jlimit (-ceilingLinear, ceilingLinear, buffer.getSample (0, i) * gg);
+        float r = juce::jlimit (-ceilingLinear, ceilingLinear, buffer.getSample (1, i) * gg);
         buffer.setSample (0, i, l);
         buffer.setSample (1, i, r);
         outSq += 0.5 * (double (l) * double (l) + double (r) * double (r));
