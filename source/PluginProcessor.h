@@ -157,7 +157,6 @@ private:
     SVF lpfR1, lpfR2, lpfR3, lpfR4;
 
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> gainSmoothed;
-    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> guardGainSmoothed;
 
     std::vector<float> rollingEnergyRing;
     size_t rollingWritePos = 0;
