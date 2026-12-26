@@ -639,19 +639,21 @@ void PluginEditor::paint (juce::Graphics& g)
     const int role = processor.getChainRole();
     const bool isMonitorView = (role == GroupManager::RoleMonitor);
 
-    // Header: "Sweet" in yellow, "Spot" in red
+    // Header: contiguous "SweetSpot" branding (yellow + red, no space)
     auto header = getLocalBounds().removeFromTop (52).reduced (12, 8);
     g.setColour (kPanelDark);
     g.fillRoundedRectangle (header.toFloat(), 6.0f);
     g.setColour (kBorderCol);
     g.drawRoundedRectangle (header.toFloat(), 6.0f, 1.0f);
 
-    auto titleArea = header.removeFromLeft (180).withTrimmedLeft (10);
-    g.setFont (juce::Font (juce::FontOptions (24.0f, juce::Font::bold)));
+    auto titleArea = header.removeFromLeft (210).withTrimmedLeft (10);
+    const juce::Font titleFont (juce::FontOptions (24.0f, juce::Font::bold));
+    g.setFont (titleFont);
+    const int sweetWidth = juce::GlyphArrangement::getStringWidth (titleFont, "Sweet");
     g.setColour (kYellow);
-    g.drawText ("Sweet", titleArea.removeFromLeft (86), juce::Justification::centredLeft);
+    g.drawText ("Sweet", titleArea.getX(), titleArea.getY(), sweetWidth + 4, titleArea.getHeight(), juce::Justification::centredLeft, false);
     g.setColour (kRed);
-    g.drawText ("Spot", titleArea, juce::Justification::centredLeft);
+    g.drawText ("Spot", titleArea.getX() + sweetWidth, titleArea.getY(), titleArea.getWidth() - sweetWidth, titleArea.getHeight(), juce::Justification::centredLeft, false);
 
     const juce::String roleText = (role == GroupManager::RoleMaster) ? "MASTER"
         : isMonitorView ? "MONITOR" : "STANDARD";
